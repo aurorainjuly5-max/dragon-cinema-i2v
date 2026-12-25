@@ -133,44 +133,49 @@ def generate_one_take_video(
     return silent_mp4, duration
 
 
-def _try_audioldm2_sfx(duration: float, out_sfx: Path, out_music: Path) -> bool:
-    """Attempt neural SFX + epic orchestral score generation via AudioLDM 2."""
+def _try_audioldm_sfx(duration: float, out_sfx: Path, out_music: Path) -> bool:
+    """Attempt neural SFX + epic score via AudioLDM (no GPT2 dependency)."""
     try:
-        from diffusers import AudioLDM2Pipeline
+        from diffusers import AudioLDMPipeline
 
-        print("Trying AudioLDM2 for neural dragon SFX & epic score...")
-        pipe = AudioLDM2Pipeline.from_pretrained(
-            "cvssp/audioldm2", torch_dtype=torch.float16
+        print("Trying AudioLDM (CLAP-only) for neural dragon SFX & score...")
+        pipe = AudioLDMPipeline.from_pretrained(
+            "cvssp/audioldm-s-full-v2", torch_dtype=torch.float16
         )
         pipe = pipe.to("cuda")
         gen = torch.Generator("cuda").manual_seed(77)
 
         sfx_audio = pipe(
-            "Colossal dragon roaring fiercely in mountain sky, heavy giant leather wing flaps whooshing powerfully, rushing high altitude wind, cinematic movie sound effect",
+            "Colossal dragon roaring fiercely, heavy giant leather wing flaps whooshing, rushing mountain wind, cinematic movie sound effect",
             negative_prompt="low quality, speech, talking, vocals, static glitch",
             audio_length_in_s=duration,
-            num_inference_steps=100,
+            num_inference_steps=80,
             generator=gen,
         ).audios[0]
         wavfile.write(str(out_sfx), rate=16000, data=np.clip(sfx_audio, -1.0, 1.0))
 
         music_audio = pipe(
-            "Epic fantasy orchestral film trailer music, majestic deep brass horns and sweeping strings crescendo, grand sunrise soaring climax, no vocals",
+            "Epic fantasy orchestral trailer music, majestic brass horns and sweeping strings crescendo, soaring sunrise climax",
             negative_prompt="low quality, pop beat, vocals, singing, speech",
             audio_length_in_s=duration,
-            num_inference_steps=100,
+            num_inference_steps=80,
             generator=torch.Generator("cuda").manual_seed(88),
         ).audios[0]
         wavfile.write(str(out_music), rate=16000, data=np.clip(music_audio, -1.0, 1.0))
 
         del pipe
         torch.cuda.empty_cache()
-        print("AudioLDM2 neural SFX & score generated successfully!")
+        print("AudioLDM neural SFX & score generated successfully!")
         return True
-    except (ImportError, RuntimeError, ValueError, OSError) as exc:
-        print(
-            f"AudioLDM2 unavailable ({exc}); switching to procedural cinema audio engine."
-        )
+    except (
+        ImportError,
+        RuntimeError,
+        ValueError,
+        OSError,
+        AttributeError,
+        TypeError,
+    ) as exc:
+        print(f"AudioLDM unavailable ({exc}); using procedural cinema audio engine.")
         return False
 
 
@@ -256,7 +261,7 @@ def mux_final_video(silent_mp4: Path, duration: float) -> Path:
     music_wav = OUT_DIR / "sfx_music.wav"
     proc_wav = OUT_DIR / "cinema_mix.wav"
 
-    used_neural = _try_audioldm2_sfx(duration, sfx_wav, music_wav)
+    used_neural = _try_audioldm_sfx(duration, sfx_wav, music_wav)
     if used_neural:
         subprocess.run(
             [
@@ -329,12 +334,24 @@ def mux_final_video(silent_mp4: Path, duration: float) -> Path:
 
 
 def main():
-    props = torch.cuda.get_device_properties(0)
-    vram_gb = props.total_memory / 1024**3
-    print(f"GPU: {props.name} ({vram_gb:.1f} GB VRAM)")
-    width, height = (1280, 704) if vram_gb >= 36 else (832, 480)
-    start_img = ensure_start_image()
-    silent_mp4, duration = generate_one_take_video(start_img, width, height, fps=24)
+    silent_mp4 = OUT_DIR / "dragon_onetake_silent.mp4"
+    if silent_mp4.exists() and silent_mp4.stat().st_size > 100_000:
+        reader = imageio.get_reader(str(silent_mp4))
+        meta = reader.get_meta_data()
+        fps = float(meta.get("fps", 24.0))
+        n_frames = reader.count_frames()
+        reader.close()
+        duration = n_frames / fps
+        print(
+            f"Reusing existing one-take video: {silent_mp4} ({n_frames} frames, {duration:.2f}s)"
+        )
+    else:
+        props = torch.cuda.get_device_properties(0)
+        vram_gb = props.total_memory / 1024**3
+        print(f"GPU: {props.name} ({vram_gb:.1f} GB VRAM)")
+        width, height = (1280, 704) if vram_gb >= 36 else (832, 480)
+        start_img = ensure_start_image()
+        silent_mp4, duration = generate_one_take_video(start_img, width, height, fps=24)
     mux_final_video(silent_mp4, duration)
 
 
